@@ -1,0 +1,25 @@
+---
+# ============================================
+# Node Exporter Role Defaults
+# Red Hat Academy Best Practices Applied
+# ============================================
+
+# ===== Version Configuration =====
+node_exporter_version: "{{ hostvars['localhost']['node_exporter_version'] | default('1.7.0') }}"
+node_exporter_port: "{{ hostvars['localhost']['node_exporter_port'] | default(9100) }}"
+
+# ===== User Configuration =====
+node_exporter_user: "{{ ansible_user }}"
+
+# ===== Container Configuration =====
+node_exporter_container_name: node_exporter
+node_exporter_image_name: "quay.io/prometheus/node-exporter"
+node_exporter_image: "{{ node_exporter_image_name }}:v{{ node_exporter_version }}"
+
+# ===== Service Configuration =====
+node_exporter_restart_policy: "always"
+node_exporter_network_mode: "host"
+
+# ===== Health Check Configuration =====
+node_exporter_health_check_retries: "{{ health_check_retries | default(30) }}"
+node_exporter_health_check_delay: "{{ health_check_delay | default(2) }}"

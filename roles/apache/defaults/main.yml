@@ -1,0 +1,6 @@
+---
+apache_version: "2.4"
+apache_port: 8081
+apache_user: "{{ ansible_user }}"
+apache_container_name: apache
+apache_image: "docker.io/library/httpd:{{ apache_version }}-alpine"

@@ -1,0 +1,27 @@
+[Unit]
+Description=Prometheus (Rootless Podman)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=0
+ExecStartPre=-/usr/bin/podman stop {{ prometheus_container_name }}
+ExecStartPre=-/usr/bin/podman rm {{ prometheus_container_name }}
+ExecStart=/usr/bin/podman run \
+  --name {{ prometheus_container_name }} \
+  --rm \
+  -p {{ prometheus_port }}:9090 \
+  -v {{ prometheus_config_dir }}/prometheus.yml:/etc/prometheus/prometheus.yml:ro,Z \
+  -v {{ prometheus_config_dir }}/rules:/etc/prometheus/rules:ro,Z \
+  -v {{ prometheus_data_dir }}:/prometheus:Z \
+  {{ prometheus_image }} \
+  --config.file=/etc/prometheus/prometheus.yml \
+  --storage.tsdb.path=/prometheus \
+  --storage.tsdb.retention.time={{ prometheus_retention_days }} \
+  --web.console.libraries=/usr/share/prometheus/console_libraries \
+  --web.console.templates=/usr/share/prometheus/consoles
+
+[Install]
+WantedBy=default.target

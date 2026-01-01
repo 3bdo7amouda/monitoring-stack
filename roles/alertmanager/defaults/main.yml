@@ -1,0 +1,8 @@
+---
+alertmanager_version: "0.26.0"
+alertmanager_port: 9093
+alertmanager_user: "{{ ansible_user }}"
+alertmanager_container_name: alertmanager
+alertmanager_image: "quay.io/prometheus/alertmanager:v{{ alertmanager_version }}"
+alertmanager_data_dir: "{{ ansible_env.HOME }}/alertmanager-data"
+alertmanager_config_dir: "{{ ansible_env.HOME }}/alertmanager-config"

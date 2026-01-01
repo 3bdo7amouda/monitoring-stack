@@ -1,0 +1,63 @@
+---
+global:
+  scrape_interval: {{ prometheus_scrape_interval }}
+  evaluation_interval: {{ prometheus_evaluation_interval }}
+  external_labels:
+    environment: 'production'
+    region: 'me-central-1'
+    cluster: 'monitoring-stack'
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - 'localhost:{{ alertmanager_port }}'
+
+rule_files:
+  - '/etc/prometheus/rules/*.yml'
+
+scrape_configs:
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:{{ prometheus_port }}']
+        labels:
+          instance: 'monitoring-server'
+          role: 'monitoring'
+
+  - job_name: 'node_exporter'
+    static_configs:
+      - targets: ['{{ monitoring_server_ip }}:{{ node_exporter_port }}']
+        labels:
+          instance: 'monitoring-server'
+          role: 'monitoring'
+      - targets: ['{{ nginx_server_ip }}:{{ node_exporter_port }}']
+        labels:
+          instance: 'nginx-server'
+          role: 'webserver'
+          server_type: 'nginx'
+      - targets: ['{{ apache_server_ip }}:{{ node_exporter_port }}']
+        labels:
+          instance: 'apache-server'
+          role: 'webserver'
+          server_type: 'apache'
+
+  - job_name: 'alertmanager'
+    static_configs:
+      - targets: ['localhost:{{ alertmanager_port }}']
+        labels:
+          instance: 'monitoring-server'
+          role: 'monitoring'
+
+  - job_name: 'nginx'
+    static_configs:
+      - targets: ['{{ nginx_server_ip }}:{{ nginx_port }}']
+        labels:
+          instance: 'nginx-server'
+          role: 'webserver'
+
+  - job_name: 'apache'
+    static_configs:
+      - targets: ['{{ apache_server_ip }}:{{ apache_port }}']
+        labels:
+          instance: 'apache-server'
+          role: 'webserver'

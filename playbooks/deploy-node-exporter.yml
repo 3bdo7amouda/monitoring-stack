@@ -1,0 +1,10 @@
+---
+- name: Deploy Node Exporter on all hosts
+  hosts: node_exporter_targets
+  become: false
+  gather_facts: true
+  
+  tasks:
+    - name: Include Node Exporter role
+      ansible.builtin.include_role:
+        name: node_exporter

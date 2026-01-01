@@ -1,0 +1,22 @@
+[Unit]
+Description=Node Exporter (Rootless Podman)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=0
+ExecStartPre=-/usr/bin/podman stop {{ node_exporter_container_name }}
+ExecStartPre=-/usr/bin/podman rm {{ node_exporter_container_name }}
+ExecStart=/usr/bin/podman run \
+  --name {{ node_exporter_container_name }} \
+  --rm \
+  --net=host \
+  --pid=host \
+  -v /:/host:ro,rslave \
+  {{ node_exporter_image }} \
+  --path.rootfs=/host
+
+[Install]
+WantedBy=default.target

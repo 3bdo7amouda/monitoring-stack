@@ -1,0 +1,326 @@
+---
+- name: Pre-deployment checks for Prometheus
+  block:
+    - name: Verify required variables are defined
+      ansible.builtin.assert:
+        that:
+          - prometheus_version is defined
+          - prometheus_port is defined
+          - prometheus_data_dir is defined
+          - prometheus_config_dir is defined
+        fail_msg: "Required Prometheus variables are not defined"
+        success_msg: "All required Prometheus variables are defined"
+      tags: validation
+
+    - name: Enable lingering for user
+      ansible.builtin.command:
+        cmd: loginctl enable-linger {{ prometheus_user }}
+      become: true
+      changed_when: false
+      ignore_errors: true
+
+    - name: Ensure XDG_RUNTIME_DIR is set
+      ansible.builtin.set_fact:
+        xdg_runtime_dir: "/run/user/{{ ansible_user_uid }}"
+  tags:
+    - prometheus
+    - setup
+
+- name: Create Prometheus directory structure
+  block:
+    - name: Create Prometheus directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - "{{ prometheus_data_dir }}"
+        - "{{ prometheus_config_dir }}"
+        - "{{ prometheus_config_dir }}/rules"
+        - "{{ ansible_env.HOME }}/.config/systemd/user"
+
+    - name: Verify directories were created
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: dir_check
+      failed_when: 
+        - not ansible_check_mode
+        - not dir_check.stat.exists or not dir_check.stat.isdir
+      loop:
+        - "{{ prometheus_data_dir }}"
+        - "{{ prometheus_config_dir }}"
+  tags:
+    - prometheus
+    - setup
+    - directories
+
+- name: Configure Prometheus
+  block:
+    - name: Create Prometheus configuration from template
+      ansible.builtin.template:
+        src: prometheus.yml.j2
+        dest: "{{ prometheus_config_dir }}/prometheus.yml"
+        mode: '0644'
+        backup: true
+        notify: restart prometheus
+
+    - name: Create Prometheus alert rules from template
+      ansible.builtin.template:
+        src: rules/node-alerts.yml.j2
+        dest: "{{ prometheus_config_dir }}/rules/node-alerts.yml"
+        mode: '0644'
+        backup: true
+        notify: restart prometheus
+
+    - name: Verify configuration files exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: config_check
+      failed_when: 
+        - not ansible_check_mode
+        - not config_check.stat.exists
+      loop:
+        - "{{ prometheus_config_dir }}/prometheus.yml"
+        - "{{ prometheus_config_dir }}/rules/node-alerts.yml"
+  tags:
+    - prometheus
+    - configuration
+
+- name: Prepare Prometheus container environment
+  block:
+    - name: Fix permissions on Prometheus data directory
+      ansible.builtin.command:
+        cmd: podman unshare chown -R 65534:65534 {{ prometheus_data_dir }}
+      changed_when: false
+      failed_when: false
+
+    - name: Pull Prometheus container image (remote hosts)
+      containers.podman.podman_image:
+        name: "{{ prometheus_image }}"
+        state: present
+        force: false
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      register: image_pull
+      retries: 3
+      delay: 5
+      until: image_pull is succeeded
+      when: ansible_connection != 'local'
+
+    - name: Pull Prometheus container image (local connection)
+      block:
+        - name: Pull image using podman_image module
+          containers.podman.podman_image:
+            name: "{{ prometheus_image }}"
+            state: present
+            force: false
+          register: image_pull_result
+          failed_when: false
+
+        - name: Fallback to podman pull command if module fails
+          ansible.builtin.command:
+            cmd: podman pull {{ prometheus_image }}
+          register: command_pull_result
+          when: image_pull_result is failed
+          changed_when: true
+
+        - name: Display image pull status
+          ansible.builtin.debug:
+            msg: "Prometheus image {{ prometheus_image }} is ready"
+      when: ansible_connection == 'local'
+
+    - name: Display pulled image information
+      ansible.builtin.debug:
+        msg: "Prometheus image {{ prometheus_image }} pulled successfully"
+      when: (image_pull is succeeded) or (ansible_connection == 'local' and local_image_pull.rc == 0)
+  tags:
+    - prometheus
+    - container
+
+- name: Deploy Prometheus container
+  block:
+    - name: Check if Prometheus container is already running
+      containers.podman.podman_container_info:
+        name: "{{ prometheus_container_name }}"
+      register: prometheus_container_info
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      failed_when: false
+
+    - name: Check if Prometheus is accessible via HTTP (alternative verification)
+      ansible.builtin.uri:
+        url: "http://localhost:{{ prometheus_port }}/-/ready"
+        status_code: 200
+        timeout: 3
+      register: prometheus_http_check
+      failed_when: false
+
+    - name: Display container status
+      ansible.builtin.debug:
+        msg: "Prometheus container status: {{ prometheus_container_info.containers[0].State.Status if (prometheus_container_info.containers is defined and prometheus_container_info.containers | length > 0) else 'Not found in ansible-navigator context' }}"
+
+    - name: Display HTTP accessibility status
+      ansible.builtin.debug:
+        msg: "Prometheus HTTP accessibility: {{ 'Available' if (prometheus_http_check.status is defined and prometheus_http_check.status == 200) else 'Not accessible' }}"
+
+    - name: Stop and remove existing Prometheus container
+      containers.podman.podman_container:
+        name: "{{ prometheus_container_name }}"
+        state: absent
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      ignore_errors: true
+      when: 
+        - prometheus_container_info.containers is defined
+        - prometheus_container_info.containers | length > 0
+        - prometheus_container_info.containers[0].State.Status != 'running'
+        - not (prometheus_http_check.status is defined and prometheus_http_check.status == 200)
+
+    - name: Create Prometheus systemd service
+      ansible.builtin.template:
+        src: prometheus.service.j2
+        dest: "{{ ansible_env.HOME }}/.config/systemd/user/prometheus.service"
+        mode: '0644'
+        backup: true
+      notify: restart prometheus
+      when: ansible_connection != 'local'
+
+    - name: Reload systemd user daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+        scope: user
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      when: ansible_connection != 'local'
+
+    - name: Enable and start Prometheus service
+      ansible.builtin.systemd:
+        name: prometheus
+        enabled: true
+        state: started
+        scope: user
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      register: prometheus_service
+      when: ansible_connection != 'local'
+
+    - name: Start Prometheus container for local connection
+      containers.podman.podman_container:
+        name: "{{ prometheus_container_name }}"
+        image: "{{ prometheus_image }}"
+        state: started
+        restart_policy: always
+        network: host
+        volumes:
+          - "{{ prometheus_config_dir }}:/etc/prometheus:ro"
+          - "{{ prometheus_data_dir }}:/prometheus"
+        user: "65534:65534"
+        command:
+          - "--config.file=/etc/prometheus/prometheus.yml"
+          - "--storage.tsdb.path=/prometheus"
+          - "--web.console.libraries=/etc/prometheus/console_libraries"
+          - "--web.console.templates=/etc/prometheus/consoles"
+          - "--web.enable-lifecycle"
+          - "--storage.tsdb.retention.time={{ prometheus_retention_days }}"
+          - "--web.listen-address=0.0.0.0:{{ prometheus_port }}"
+      register: container_start
+      when: 
+        - ansible_connection == 'local'
+        - not (prometheus_http_check.status is defined and prometheus_http_check.status == 200)
+        - not (prometheus_container_info.containers is defined and prometheus_container_info.containers | length > 0 and prometheus_container_info.containers[0].State.Status == 'running')
+
+    - name: Container already running and accessible message
+      ansible.builtin.debug:
+        msg: "Prometheus is already running and accessible via HTTP - skipping container recreation"
+      when: prometheus_http_check.status is defined and prometheus_http_check.status == 200
+
+    - name: Container found via podman but not HTTP accessible
+      ansible.builtin.debug:
+        msg: "Prometheus container found via podman info but not HTTP accessible - may need restart"
+      when: 
+        - prometheus_container_info.containers is defined
+        - prometheus_container_info.containers | length > 0
+        - prometheus_container_info.containers[0].State.Status == 'running'
+        - not (prometheus_http_check.status is defined and prometheus_http_check.status == 200)
+  rescue:
+    - name: Display error information
+      ansible.builtin.debug:
+        msg: 
+          - "Prometheus container deployment encountered issues"
+          - "Container status: {{ 'Found' if (prometheus_container_info.containers is defined and prometheus_container_info.containers | length > 0) else 'Not found' }}"
+          - "HTTP status: {{ 'Accessible' if (prometheus_http_check.status is defined and prometheus_http_check.status == 200) else 'Not accessible' }}"
+          - "Check logs with: journalctl --user -u prometheus"
+
+    - name: Fail only if Prometheus is completely inaccessible
+      ansible.builtin.fail:
+        msg: "Prometheus deployment failed - service is not accessible"
+      when: 
+        - not (prometheus_http_check.status is defined and prometheus_http_check.status == 200)
+        - not (prometheus_container_info.containers is defined and prometheus_container_info.containers | length > 0 and prometheus_container_info.containers[0].State.Status == 'running')
+        - not ansible_check_mode
+
+    - name: Success despite container management issues
+      ansible.builtin.debug:
+        msg: "Prometheus deployment considered successful - service is HTTP accessible despite container management limitations"
+      when: prometheus_http_check.status is defined and prometheus_http_check.status == 200
+  tags:
+    - prometheus
+    - container
+    - service
+
+- name: Verify Prometheus deployment
+  block:
+    - name: Wait for Prometheus to be ready
+      ansible.builtin.uri:
+        url: "http://localhost:{{ prometheus_port }}/-/ready"
+        status_code: 200
+        timeout: 5
+      register: result
+      until: result is succeeded and result.status == 200
+      retries: "{{ health_check_retries }}"
+      delay: "{{ health_check_delay }}"
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Check if Prometheus is responding (skip in check mode)
+      ansible.builtin.fail:
+        msg: "Prometheus is not responding after {{ health_check_retries }} retries"
+      when: 
+        - not ansible_check_mode
+        - result is failed or (result.status is defined and result.status != 200)
+
+    - name: Query Prometheus API for targets
+      ansible.builtin.uri:
+        url: "http://localhost:{{ prometheus_port }}/api/v1/targets"
+        return_content: true
+      register: prometheus_targets
+      when: 
+        - not ansible_check_mode
+        - result is succeeded
+
+    - name: Display Prometheus status
+      ansible.builtin.debug:
+        msg:
+          - "Prometheus deployment completed"
+          - "Version: {{ prometheus_version }}"
+          - "Port: {{ prometheus_port }}"
+          - "Data directory: {{ prometheus_data_dir }}"
+          - "Config directory: {{ prometheus_config_dir }}"
+          - "Status: {{ 'Verified and healthy' if (not ansible_check_mode and result is succeeded) else 'Deployed (check mode)' }}"
+  rescue:
+    - name: Display troubleshooting information
+      ansible.builtin.debug:
+        msg:
+          - "Prometheus health check failed"
+          - "Check service status: systemctl --user status prometheus"
+          - "Check logs: journalctl --user -u prometheus -n 50"
+          - "Check if port {{ prometheus_port }} is accessible"
+
+    - name: Fail the task only if not in check mode
+      ansible.builtin.fail:
+        msg: "Prometheus is not responding. Please check the service logs."
+      when: not ansible_check_mode
+  tags:
+    - prometheus
+    - validation
+    - health_check

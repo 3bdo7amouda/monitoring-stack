@@ -1,0 +1,19 @@
+[Unit]
+Description=Nginx Web Server (Rootless Podman)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=0
+ExecStartPre=-/usr/bin/podman stop {{ nginx_container_name }}
+ExecStartPre=-/usr/bin/podman rm {{ nginx_container_name }}
+ExecStart=/usr/bin/podman run \
+  --name {{ nginx_container_name }} \
+  --rm \
+  -p {{ nginx_port }}:80 \
+  {{ nginx_image }}
+
+[Install]
+WantedBy=default.target

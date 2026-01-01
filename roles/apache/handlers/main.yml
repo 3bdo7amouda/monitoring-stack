@@ -1,0 +1,8 @@
+---
+- name: restart apache
+  ansible.builtin.systemd:
+    name: apache
+    state: restarted
+    scope: user
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ ansible_user_uid }}"

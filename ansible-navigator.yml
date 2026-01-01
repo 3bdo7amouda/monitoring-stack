@@ -1,0 +1,29 @@
+---
+ansible-navigator:
+  execution-environment:
+    enabled: true
+    image: quay.io/ansible/creator-ee:latest
+    pull:
+      policy: missing
+    container-engine: podman
+    volume-mounts:
+      - src: "~/.ssh/ansible-key.pem"
+        dest: "/home/runner/.ssh/ansible-key.pem"
+        options: "ro"
+      - src: "/run/user/1000/podman/podman.sock"
+        dest: "/run/user/1000/podman/podman.sock"
+      - src: "/run/user/1000"
+        dest: "/run/user/1000"
+    environment-variables:
+      set:
+        XDG_RUNTIME_DIR: "/run/user/1000"
+      pass:
+        - SSH_AUTH_SOCK
+  
+  mode: stdout
+  
+  playbook-artifact:
+    enable: false
+  
+  logging:
+    level: warning

@@ -1,0 +1,148 @@
+---
+- name: Pre-deployment checks for Apache
+  block:
+    - name: Verify required variables are defined
+      ansible.builtin.assert:
+        that:
+          - apache_port is defined
+          - apache_image is defined
+        fail_msg: "Required Apache variables are not defined"
+        success_msg: "All required Apache variables are defined"
+      tags: validation
+
+    - name: Enable lingering for user
+      ansible.builtin.command:
+        cmd: loginctl enable-linger {{ apache_user }}
+      become: true
+      changed_when: false
+      ignore_errors: true
+
+    - name: Ensure XDG_RUNTIME_DIR is set
+      ansible.builtin.set_fact:
+        xdg_runtime_dir: "/run/user/{{ ansible_user_uid }}"
+  tags:
+    - apache
+    - setup
+
+- name: Create Apache directory structure
+  block:
+    - name: Create systemd user directory
+      ansible.builtin.file:
+        path: "{{ ansible_env.HOME }}/.config/systemd/user"
+        state: directory
+        mode: '0755'
+
+    - name: Verify directory creation
+      ansible.builtin.stat:
+        path: "{{ ansible_env.HOME }}/.config/systemd/user"
+      register: systemd_dir
+      failed_when: not systemd_dir.stat.exists
+  tags:
+    - apache
+    - setup
+    - directories
+
+- name: Deploy Apache container
+  block:
+    - name: Pull Apache container image
+      containers.podman.podman_image:
+        name: "{{ apache_image }}"
+        state: present
+        force: false
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      register: image_pull
+      retries: 3
+      delay: 5
+      until: image_pull is succeeded
+
+    - name: Stop and remove existing Apache container
+      containers.podman.podman_container:
+        name: "{{ apache_container_name }}"
+        state: absent
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      ignore_errors: true
+
+    - name: Create Apache systemd service
+      ansible.builtin.template:
+        src: apache.service.j2
+        dest: "{{ ansible_env.HOME }}/.config/systemd/user/apache.service"
+        mode: '0644'
+        backup: true
+      notify: restart apache
+
+    - name: Reload systemd user daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+        scope: user
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+
+    - name: Enable and start Apache service
+      ansible.builtin.systemd:
+        name: apache
+        enabled: true
+        state: started
+        scope: user
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      register: apache_service
+  rescue:
+    - name: Display error information
+      ansible.builtin.debug:
+        msg: "Failed to deploy Apache. Check logs with: journalctl --user -u apache"
+
+    - name: Fail the task
+      ansible.builtin.fail:
+        msg: "Apache deployment failed"
+  tags:
+    - apache
+    - container
+    - service
+
+- name: Verify Apache deployment
+  block:
+    - name: Wait for Apache to be ready
+      ansible.builtin.uri:
+        url: "http://localhost:{{ apache_port }}"
+        status_code: 200
+        timeout: 5
+      register: result
+      until: result is succeeded and result.status == 200
+      retries: 30
+      delay: 2
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Check if Apache is responding (skip in check mode)
+      ansible.builtin.fail:
+        msg: "Apache is not responding after 30 retries"
+      when: 
+        - not ansible_check_mode
+        - result is failed or (result.status is defined and result.status != 200)
+
+    - name: Display Apache status
+      ansible.builtin.debug:
+        msg:
+          - "Apache deployment completed"
+          - "Port: {{ apache_port }}"
+          - "URL: http://{{ ansible_host }}:{{ apache_port }}"
+          - "Status: {{ 'Verified and healthy' if (not ansible_check_mode and result is succeeded) else 'Deployed (check mode)' }}"
+  rescue:
+    - name: Display troubleshooting information
+      ansible.builtin.debug:
+        msg:
+          - "Apache health check failed"
+          - "Check service: systemctl --user status apache"
+          - "Check logs: journalctl --user -u apache -n 50"
+          - "Check if port {{ apache_port }} is accessible"
+
+    - name: Fail the task only if not in check mode
+      ansible.builtin.fail:
+        msg: "Apache is not responding properly"
+      when: not ansible_check_mode
+  tags:
+    - apache
+    - validation
+    - health_check

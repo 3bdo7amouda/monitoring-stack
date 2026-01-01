@@ -1,0 +1,79 @@
+---
+groups:
+  - name: node_exporter_alerts
+    interval: 30s
+    rules:
+      - alert: NodeDown
+        expr: up{job="node_exporter"} == 0
+        for: {{ alert_node_down_duration }}
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node {{ "{{" }} $labels.instance {{ "}}" }} is down"
+          description: "Node exporter on {{ "{{" }} $labels.instance {{ "}}" }} has been down for more than {{ alert_node_down_duration }}."
+
+      - alert: HighCPUUsage
+        expr: 100 - (avg by (instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > {{ alert_cpu_threshold }}
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage on {{ "{{" }} $labels.instance {{ "}}" }}"
+          description: "CPU usage is above {{ alert_cpu_threshold }}% on {{ "{{" }} $labels.instance {{ "}}" }} (current value: {{ "{{" }} $value | printf \"%.2f\" {{ "}}" }}%)"
+
+      - alert: HighMemoryUsage
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > {{ alert_memory_threshold }}
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage on {{ "{{" }} $labels.instance {{ "}}" }}"
+          description: "Memory usage is above {{ alert_memory_threshold }}% on {{ "{{" }} $labels.instance {{ "}}" }} (current value: {{ "{{" }} $value | printf \"%.2f\" {{ "}}" }}%)"
+
+      - alert: HighDiskUsage
+        expr: (node_filesystem_size_bytes{fstype!="tmpfs"} - node_filesystem_avail_bytes{fstype!="tmpfs"}) / node_filesystem_size_bytes{fstype!="tmpfs"} * 100 > {{ alert_disk_threshold }}
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High disk usage on {{ "{{" }} $labels.instance {{ "}}" }}"
+          description: "Disk usage is above {{ alert_disk_threshold }}% on {{ "{{" }} $labels.instance {{ "}}" }} at {{ "{{" }} $labels.mountpoint {{ "}}" }} (current value: {{ "{{" }} $value | printf \"%.2f\" {{ "}}" }}%)"
+
+      - alert: HighLoadAverage
+        expr: node_load15 / count(node_cpu_seconds_total{mode="idle"}) without (cpu, mode) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High load average on {{ "{{" }} $labels.instance {{ "}}" }}"
+          description: "Load average (15m) is high on {{ "{{" }} $labels.instance {{ "}}" }} (current value: {{ "{{" }} $value | printf \"%.2f\" {{ "}}" }})"
+
+  - name: service_alerts
+    interval: 30s
+    rules:
+      - alert: PrometheusDown
+        expr: up{job="prometheus"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus is down"
+          description: "Prometheus monitoring system is not responding."
+
+      - alert: AlertmanagerDown
+        expr: up{job="alertmanager"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Alertmanager is down"
+          description: "Alertmanager service is not responding."
+
+      - alert: WebServerDown
+        expr: up{job=~"nginx|apache"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Web server {{ "{{" }} $labels.instance {{ "}}" }} is down"
+          description: "{{ "{{" }} $labels.job {{ "}}" }} server on {{ "{{" }} $labels.instance {{ "}}" }} is not responding."

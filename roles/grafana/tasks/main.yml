@@ -1,0 +1,268 @@
+---
+# ============================================
+# Grafana Deployment Tasks
+# ============================================
+
+- name: Pre-deployment validation for Grafana
+  block:
+    - name: Verify required variables are defined
+      ansible.builtin.assert:
+        that:
+          - grafana_version is defined
+          - grafana_port is defined
+          - grafana_data_dir is defined
+          - grafana_provisioning_dir is defined
+        fail_msg: "Required Grafana variables are not defined"
+        success_msg: "All required Grafana variables are defined"
+      tags: validation
+
+    - name: Enable lingering for user
+      ansible.builtin.command:
+        cmd: loginctl enable-linger {{ grafana_user }}
+      become: true
+      changed_when: false
+      ignore_errors: true
+
+    - name: Set XDG_RUNTIME_DIR fact
+      ansible.builtin.set_fact:
+        xdg_runtime_dir: "/run/user/{{ ansible_user_uid }}"
+  tags:
+    - grafana
+    - setup
+    - validation
+
+- name: Create Grafana directory structure
+  block:
+    - name: Create Grafana directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - "{{ grafana_data_dir }}"
+        - "{{ grafana_provisioning_dir }}"
+        - "{{ grafana_provisioning_dir }}/datasources"
+        - "{{ grafana_provisioning_dir }}/dashboards"
+        - "{{ grafana_provisioning_dir }}/dashboards/json"
+        - "{{ ansible_env.HOME }}/.config/systemd/user"
+
+    - name: Verify critical directories exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: dir_check
+      failed_when: 
+        - not ansible_check_mode
+        - not dir_check.stat.exists or not dir_check.stat.isdir
+      loop:
+        - "{{ grafana_data_dir }}"
+        - "{{ grafana_provisioning_dir }}"
+  tags:
+    - grafana
+    - setup
+    - directories
+
+- name: Configure Grafana provisioning
+  block:
+    - name: Create Grafana datasource provisioning
+      ansible.builtin.template:
+        src: datasources/prometheus.yml.j2
+        dest: "{{ grafana_provisioning_dir }}/datasources/prometheus.yml"
+        mode: '0644'
+        backup: true
+      notify: restart grafana
+
+    - name: Create Grafana dashboard provisioning config
+      ansible.builtin.template:
+        src: dashboards/dashboards.yml.j2
+        dest: "{{ grafana_provisioning_dir }}/dashboards/dashboards.yml"
+        mode: '0644'
+        backup: true
+      notify: restart grafana
+
+    - name: Create Node Exporter dashboard
+      ansible.builtin.template:
+        src: dashboards/node-exporter.json.j2
+        dest: "{{ grafana_provisioning_dir }}/dashboards/json/node-exporter.json"
+        mode: '0644'
+        backup: true
+      notify: restart grafana
+  tags:
+    - grafana
+    - config
+    - provisioning
+
+- name: Fix permissions on Grafana data directory
+  ansible.builtin.command:
+    cmd: podman unshare chown -R 472:472 {{ grafana_data_dir }}
+  changed_when: false
+  failed_when: false
+  tags:
+    - grafana
+    - permissions
+
+- name: Deploy Grafana container
+  block:
+    - name: Pull Grafana container image (remote hosts)
+      containers.podman.podman_image:
+        name: "{{ grafana_image }}"
+        state: present
+        force: false
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      register: grafana_image_pull
+      retries: 3
+      delay: 5
+      until: grafana_image_pull is succeeded
+      when: ansible_connection != 'local'
+
+    - name: Pull Grafana container image (local connection)
+      block:
+        - name: Pull image using podman_image module
+          containers.podman.podman_image:
+            name: "{{ grafana_image }}"
+            state: present
+            force: false
+          register: image_pull_result
+          failed_when: false
+
+        - name: Fallback to podman pull command if module fails
+          ansible.builtin.command:
+            cmd: podman pull {{ grafana_image }}
+          register: command_pull_result
+          when: image_pull_result is failed
+          changed_when: true
+
+        - name: Display image pull status
+          ansible.builtin.debug:
+            msg: "Grafana image {{ grafana_image }} is ready"
+      when: ansible_connection == 'local'
+
+    - name: Display pulled image information
+      ansible.builtin.debug:
+        msg: "Grafana image {{ grafana_image }} pulled successfully"
+      when: (grafana_image_pull is succeeded) or (ansible_connection == 'local' and local_image_pull.rc == 0)
+
+    - name: Stop and remove existing Grafana container
+      containers.podman.podman_container:
+        name: "{{ grafana_container_name }}"
+        state: absent
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      ignore_errors: true
+
+    - name: Create Grafana systemd service
+      ansible.builtin.template:
+        src: grafana.service.j2
+        dest: "{{ ansible_env.HOME }}/.config/systemd/user/grafana.service"
+        mode: '0644'
+        backup: true
+      notify: restart grafana
+      when: ansible_connection != 'local'
+
+    - name: Reload systemd user daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+        scope: user
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      when: ansible_connection != 'local'
+
+    - name: Enable and start Grafana service
+      ansible.builtin.systemd:
+        name: grafana
+        enabled: true
+        state: started
+        scope: user
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      register: grafana_service
+      when: ansible_connection != 'local'
+
+    - name: Start Grafana container for local connection
+      containers.podman.podman_container:
+        name: "{{ grafana_container_name }}"
+        image: "{{ grafana_image }}"
+        state: started
+        restart_policy: always
+        network: host
+        volumes:
+          - "{{ grafana_data_dir }}:/var/lib/grafana"
+          - "{{ grafana_provisioning_dir }}:/etc/grafana/provisioning"
+        env:
+          GF_SECURITY_ADMIN_PASSWORD: "{{ grafana_admin_password }}"
+          GF_USERS_ALLOW_SIGN_UP: "false"
+        user: "472:472"
+      register: container_start
+      when: ansible_connection == 'local'
+  rescue:
+    - name: Display error information
+      ansible.builtin.debug:
+        msg: "Failed to deploy Grafana. Check logs with: journalctl --user -u grafana"
+
+    - name: Fail the task
+      ansible.builtin.fail:
+        msg: "Grafana deployment failed"
+  tags:
+    - grafana
+    - container
+    - service
+
+- name: Verify Grafana deployment
+  block:
+    - name: Wait for Grafana to be ready
+      ansible.builtin.uri:
+        url: "http://localhost:{{ grafana_port }}/api/health"
+        status_code: 200
+        timeout: 5
+      register: result
+      until: result is succeeded and result.status == 200
+      retries: "{{ health_check_retries }}"
+      delay: "{{ health_check_delay }}"
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Check if Grafana is responding (skip in check mode)
+      ansible.builtin.fail:
+        msg: "Grafana is not responding after {{ health_check_retries }} retries"
+      when: 
+        - not ansible_check_mode
+        - result is failed or (result.status is defined and result.status != 200)
+
+    - name: Verify Grafana datasources
+      ansible.builtin.uri:
+        url: "http://localhost:{{ grafana_port }}/api/datasources"
+        user: "{{ grafana_admin_user }}"
+        password: "{{ grafana_admin_password }}"
+        force_basic_auth: true
+        return_content: true
+      register: datasources
+      when: 
+        - not ansible_check_mode
+        - result is succeeded
+
+    - name: Display Grafana status
+      ansible.builtin.debug:
+        msg:
+          - "Grafana deployment completed"
+          - "Version: {{ grafana_version }}"
+          - "Port: {{ grafana_port }}"
+          - "URL: http://{{ ansible_host | default('localhost') }}:{{ grafana_port }}"
+          - "Username: {{ grafana_admin_user }}"
+          - "Status: {{ 'Verified and healthy' if (not ansible_check_mode and result is succeeded) else 'Deployed (check mode)' }}"
+  rescue:
+    - name: Display troubleshooting information
+      ansible.builtin.debug:
+        msg:
+          - "Grafana health check failed"
+          - "Check service: systemctl --user status grafana"
+          - "Check logs: journalctl --user -u grafana -n 50"
+          - "Check if port {{ grafana_port }} is accessible"
+
+    - name: Fail the task only if not in check mode
+      ansible.builtin.fail:
+        msg: "Grafana is not responding properly"
+      when: not ansible_check_mode
+  tags:
+    - grafana
+    - validation
+    - health_check

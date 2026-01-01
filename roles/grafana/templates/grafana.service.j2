@@ -1,0 +1,25 @@
+[Unit]
+Description=Grafana (Rootless Podman)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=0
+ExecStartPre=-/usr/bin/podman stop {{ grafana_container_name }}
+ExecStartPre=-/usr/bin/podman rm {{ grafana_container_name }}
+ExecStart=/usr/bin/podman run \
+  --name {{ grafana_container_name }} \
+  --rm \
+  -p {{ grafana_port }}:3000 \
+  -v {{ grafana_data_dir }}:/var/lib/grafana:Z \
+  -v {{ grafana_provisioning_dir }}:/etc/grafana/provisioning:ro,Z \
+  -e GF_SECURITY_ADMIN_USER={{ grafana_admin_user }} \
+  -e GF_SECURITY_ADMIN_PASSWORD={{ grafana_admin_password }} \
+  -e GF_USERS_ALLOW_SIGN_UP={{ grafana_allow_signup | lower }} \
+  -e GF_ANALYTICS_REPORTING_ENABLED={{ grafana_analytics_enabled | lower }} \
+  {{ grafana_image }}
+
+[Install]
+WantedBy=default.target

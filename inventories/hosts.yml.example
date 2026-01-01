@@ -1,0 +1,35 @@
+---
+# ============================================
+# Ansible Inventory - EXAMPLE
+# ============================================
+# 
+# INSTRUCTIONS:
+# 1. Update the IP addresses below with your actual server IPs
+# 2. Ensure SSH key-based authentication is set up for all hosts
+# 3. Test connectivity with: ansible all -m ping
+#
+# ============================================
+
+all:
+  children:
+    monitoring:
+      hosts:
+        monitoring-server:
+          ansible_host: 10.0.1.100  # UPDATE WITH YOUR MONITORING SERVER IP
+          ansible_connection: local  # Keep this if running Ansible on the monitoring server
+          
+    webservers:
+      hosts:
+        nginx-server:
+          ansible_host: 10.0.1.101  # UPDATE WITH YOUR NGINX SERVER IP
+          ansible_user: ec2-user     # Change if using different user
+          
+        apache-server:
+          ansible_host: 10.0.1.102  # UPDATE WITH YOUR APACHE SERVER IP  
+          ansible_user: ec2-user     # Change if using different user
+
+# Group variables can be defined here or in group_vars/
+all:
+  vars:
+    ansible_ssh_private_key_file: ~/.ssh/id_rsa  # Update path if needed
+    ansible_ssh_common_args: '-o StrictHostKeyChecking=no'

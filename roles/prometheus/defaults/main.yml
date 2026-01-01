@@ -1,0 +1,12 @@
+---
+prometheus_version: "2.48.0"
+prometheus_port: 9090
+prometheus_user: "{{ ansible_user }}"
+prometheus_container_name: prometheus
+prometheus_image: "quay.io/prometheus/prometheus:v{{ prometheus_version }}"
+prometheus_data_dir: "{{ ansible_env.HOME }}/prometheus-data"
+prometheus_config_dir: "{{ ansible_env.HOME }}/prometheus-config"
+prometheus_scrape_interval: "15s"
+prometheus_evaluation_interval: "15s"
+prometheus_retention_days: "15d"
+alertmanager_port: 9093

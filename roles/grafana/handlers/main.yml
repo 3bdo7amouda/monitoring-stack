@@ -1,0 +1,8 @@
+---
+- name: restart grafana
+  ansible.builtin.systemd:
+    name: grafana
+    state: restarted
+    scope: user
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ ansible_user_uid }}"

@@ -1,0 +1,13 @@
+---
+grafana_version: "10.2.3"
+grafana_port: 3000
+grafana_user: "{{ ansible_user }}"
+grafana_container_name: grafana
+grafana_image: "docker.io/grafana/grafana:{{ grafana_version }}"
+grafana_data_dir: "{{ ansible_env.HOME }}/grafana-data"
+grafana_provisioning_dir: "{{ ansible_env.HOME }}/grafana-provisioning"
+grafana_admin_user: "admin"
+grafana_admin_password: "admin"
+grafana_allow_signup: false
+grafana_analytics_enabled: false
+prometheus_port: 9090

@@ -1,0 +1,23 @@
+[Unit]
+Description=Alertmanager (Rootless Podman)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=0
+ExecStartPre=-/usr/bin/podman stop {{ alertmanager_container_name }}
+ExecStartPre=-/usr/bin/podman rm {{ alertmanager_container_name }}
+ExecStart=/usr/bin/podman run \
+  --name {{ alertmanager_container_name }} \
+  --rm \
+  -p {{ alertmanager_port }}:9093 \
+  -v {{ alertmanager_config_dir }}/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro,Z \
+  -v {{ alertmanager_data_dir }}:/alertmanager:Z \
+  {{ alertmanager_image }} \
+  --config.file=/etc/alertmanager/alertmanager.yml \
+  --storage.path=/alertmanager
+
+[Install]
+WantedBy=default.target

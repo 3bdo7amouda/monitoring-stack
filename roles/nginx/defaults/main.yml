@@ -1,0 +1,6 @@
+---
+nginx_version: "1.25"
+nginx_port: 8080
+nginx_user: "{{ ansible_user }}"
+nginx_container_name: nginx
+nginx_image: "docker.io/library/nginx:{{ nginx_version }}-alpine"

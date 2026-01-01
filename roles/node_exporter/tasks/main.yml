@@ -1,0 +1,255 @@
+---
+- name: Pre-deployment checks for Node Exporter
+  block:
+    - name: Verify required variables are defined
+      ansible.builtin.assert:
+        that:
+          - node_exporter_version is defined
+          - node_exporter_port is defined
+        fail_msg: "Required Node Exporter variables are not defined"
+        success_msg: "All required Node Exporter variables are defined"
+      tags: validation
+
+    - name: Enable lingering for user
+      ansible.builtin.command:
+        cmd: loginctl enable-linger {{ node_exporter_user }}
+      become: true
+      changed_when: false
+      ignore_errors: true
+      when: ansible_connection != 'local'
+
+    - name: Set XDG_RUNTIME_DIR fact
+      ansible.builtin.set_fact:
+        xdg_runtime_dir: "/run/user/{{ ansible_user_uid }}"
+  tags:
+    - node_exporter
+    - setup
+
+- name: Create Node Exporter directory structure
+  block:
+    - name: Create systemd user directory
+      ansible.builtin.file:
+        path: "{{ ansible_env.HOME }}/.config/systemd/user"
+        state: directory
+        mode: '0755'
+      when: ansible_connection != 'local'
+
+    - name: Verify directory creation
+      ansible.builtin.stat:
+        path: "{{ ansible_env.HOME }}/.config/systemd/user"
+      register: systemd_dir
+      failed_when: not systemd_dir.stat.exists
+      when: ansible_connection != 'local'
+  tags:
+    - node_exporter
+    - setup
+    - directories
+
+- name: Prepare Node Exporter container
+  block:
+    - name: Pull Node Exporter container image (remote hosts)
+      containers.podman.podman_image:
+        name: "{{ node_exporter_image }}"
+        state: present
+        force: false
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      register: image_pull
+      retries: 3
+      delay: 5
+      until: image_pull is succeeded
+      when: ansible_connection != 'local'
+
+    - name: Pull Node Exporter container image (local connection)
+      block:
+        - name: Pull image using podman_image module
+          containers.podman.podman_image:
+            name: "{{ node_exporter_image }}"
+            state: present
+            force: false
+          register: image_pull_result
+          failed_when: false
+
+        - name: Fallback to podman pull command if module fails
+          ansible.builtin.command:
+            cmd: podman pull {{ node_exporter_image }}
+          register: command_pull_result
+          when: image_pull_result is failed
+          changed_when: true
+
+        - name: Display image pull status
+          ansible.builtin.debug:
+            msg: "Node Exporter image {{ node_exporter_image }} is ready"
+      when: ansible_connection == 'local'
+
+    - name: Display image pull status
+      ansible.builtin.debug:
+        msg: "Node Exporter image {{ node_exporter_image }} is ready"
+      when: (image_pull is succeeded) or (ansible_connection == 'local' and local_image_pull is succeeded)
+  tags:
+    - node_exporter
+    - container
+
+- name: Deploy Node Exporter service
+  block:
+    - name: Stop and remove existing Node Exporter container
+      containers.podman.podman_container:
+        name: "{{ node_exporter_container_name }}"
+        state: absent
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      ignore_errors: true
+
+    - name: Create Node Exporter systemd service
+      ansible.builtin.template:
+        src: node_exporter.service.j2
+        dest: "{{ ansible_env.HOME }}/.config/systemd/user/node_exporter.service"
+        mode: '0644'
+        backup: true
+      notify: restart node_exporter
+      when: ansible_connection != 'local'
+
+    - name: Reload systemd user daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+        scope: user
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      when: ansible_connection != 'local'
+
+    - name: Enable and start Node Exporter service
+      ansible.builtin.systemd:
+        name: node_exporter
+        enabled: true
+        state: started
+        scope: user
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      register: node_exporter_service
+      when: ansible_connection != 'local'
+
+    - name: Start Node Exporter container for local connection
+      containers.podman.podman_container:
+        name: "{{ node_exporter_container_name }}"
+        image: "{{ node_exporter_image }}"
+        state: started
+        restart_policy: always
+        network: host
+        pid: host
+        volumes:
+          - "/:/host:ro,rslave"
+        command:
+          - "--path.rootfs=/host"
+      register: container_start
+      when: ansible_connection == 'local'
+  rescue:
+    - name: Display error information
+      ansible.builtin.debug:
+        msg: "Failed to deploy Node Exporter. Check logs with: journalctl --user -u node_exporter"
+
+    - name: Fail the task
+      ansible.builtin.fail:
+        msg: "Node Exporter deployment failed"
+  tags:
+    - node_exporter
+    - service
+
+- name: Verify Node Exporter deployment
+  block:
+    - name: Wait for Node Exporter to be ready
+      ansible.builtin.uri:
+        url: "http://localhost:{{ node_exporter_port }}/metrics"
+        status_code: 200
+        timeout: 5
+      register: metrics_check
+      until: metrics_check is succeeded and metrics_check.status == 200
+      retries: "{{ node_exporter_health_check_retries }}"
+      delay: "{{ node_exporter_health_check_delay }}"
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Check if Node Exporter is responding (skip in check mode)
+      ansible.builtin.fail:
+        msg: "Node Exporter is not responding after {{ node_exporter_health_check_retries }} retries"
+      when: 
+        - not ansible_check_mode
+        - metrics_check is failed or (metrics_check.status is defined and metrics_check.status != 200)
+
+    - name: Fetch sample metrics
+      ansible.builtin.uri:
+        url: "http://localhost:{{ node_exporter_port }}/metrics"
+        return_content: true
+      register: node_metrics
+      when: 
+        - not ansible_check_mode
+        - metrics_check is succeeded
+        - metrics_check.status == 200
+
+    - name: Verify metrics contain node_exporter data
+      ansible.builtin.assert:
+        that:
+          - "'node_' in node_metrics.content"
+        fail_msg: "Node Exporter metrics appear invalid"
+        success_msg: "Node Exporter is exporting valid metrics"
+      when: 
+        - not ansible_check_mode
+        - metrics_check is succeeded
+        - node_metrics is defined
+        - node_metrics.content is defined
+
+    - name: Display Node Exporter status
+      ansible.builtin.debug:
+        msg:
+          - "Node Exporter deployment completed"
+          - "Version: {{ node_exporter_version }}"
+          - "Port: {{ node_exporter_port }}"
+          - "Metrics URL: http://{{ ansible_host | default('localhost') }}:{{ node_exporter_port }}/metrics"
+          - "Status: {{ 'Verified and healthy' if (not ansible_check_mode and metrics_check is succeeded) else 'Deployed (check mode)' }}"
+  rescue:
+    - name: Display troubleshooting information
+      ansible.builtin.debug:
+        msg:
+          - "Node Exporter health check failed"
+          - "Check service: systemctl --user status node_exporter"
+          - "Check logs: journalctl --user -u node_exporter -n 50"
+          - "Check if port {{ node_exporter_port }} is accessible"
+          - "Check container: podman ps --filter name={{ node_exporter_container_name }}"
+
+    - name: Get service status for troubleshooting
+      ansible.builtin.systemd:
+        name: node_exporter
+        scope: user
+      register: service_status
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      failed_when: false
+      when: ansible_connection != 'local'
+
+    - name: Display service status
+      ansible.builtin.debug:
+        var: service_status.status.ActiveState
+      when: 
+        - ansible_connection != 'local'
+        - service_status.status is defined
+
+    - name: Get container status for troubleshooting
+      containers.podman.podman_container_info:
+        name: "{{ node_exporter_container_name }}"
+      register: container_status
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      failed_when: false
+
+    - name: Display container status
+      ansible.builtin.debug:
+        msg: "Container {{ node_exporter_container_name }} status: {{ container_status.containers[0].State if container_status.containers else 'Not found' }}"
+      when: container_status is defined
+
+    - name: Fail the task only if not in check mode
+      ansible.builtin.fail:
+        msg: "Node Exporter deployment verification failed"
+      when: not ansible_check_mode
+  tags:
+    - node_exporter
+    - validation
+    - health_check

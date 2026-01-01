@@ -1,0 +1,19 @@
+[Unit]
+Description=Apache Web Server (Rootless Podman)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=0
+ExecStartPre=-/usr/bin/podman stop {{ apache_container_name }}
+ExecStartPre=-/usr/bin/podman rm {{ apache_container_name }}
+ExecStart=/usr/bin/podman run \
+  --name {{ apache_container_name }} \
+  --rm \
+  -p {{ apache_port }}:80 \
+  {{ apache_image }}
+
+[Install]
+WantedBy=default.target

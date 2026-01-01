@@ -1,0 +1,268 @@
+---
+# ============================================
+# Centralized Monitoring Stack Deployment
+# Red Hat Academy Best Practices Applied
+# ============================================
+
+- name: Pre-deployment validation
+  hosts: all
+  gather_facts: true
+  tags:
+    - always
+    - preflight
+  
+  tasks:
+    - name: Verify Ansible version
+      ansible.builtin.assert:
+        that:
+          - ansible_version.full is version('2.9', '>=')
+        fail_msg: "Ansible version must be 2.9 or higher"
+        success_msg: "Ansible version {{ ansible_version.full }} is supported"
+      run_once: true
+      delegate_to: localhost
+
+    - name: Display deployment information
+      ansible.builtin.debug:
+        msg:
+          - "=== Deployment Information ==="
+          - "Environment: {{ deployment_environment }}"
+          - "Timestamp: {{ deployment_timestamp }}"
+          - "Target hosts: {{ ansible_play_hosts }}"
+      run_once: true
+      tags: debug
+
+    - name: Check system requirements
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution in ['RedHat', 'CentOS', 'Amazon', 'Rocky', 'AlmaLinux', 'Fedora']
+          - ansible_distribution_major_version | int >= 8
+        fail_msg: "Unsupported OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+        success_msg: "OS {{ ansible_distribution }} {{ ansible_distribution_version }} is supported"
+      tags: validation
+
+    - name: Check Podman installation
+      ansible.builtin.package_facts:
+        manager: auto
+      when: ansible_connection != 'local'
+      
+    - name: Verify Podman package is installed
+      ansible.builtin.assert:
+        that:
+          - "'podman' in ansible_facts.packages"
+        fail_msg: "Podman is not installed"
+        success_msg: "Podman is installed"
+      when: ansible_connection != 'local'
+      tags: validation
+
+    - name: Check Podman availability for local connection
+      ansible.builtin.command: podman --version
+      register: podman_check
+      changed_when: false
+      failed_when: false
+      when: ansible_connection == 'local'
+
+    - name: Verify Podman is available locally
+      ansible.builtin.assert:
+        that:
+          - podman_check.rc == 0
+        fail_msg: "Podman is not available"
+        success_msg: "Podman is available locally"
+      when: ansible_connection == 'local'
+      tags: validation
+
+    - name: Display Podman version
+      ansible.builtin.debug:
+        msg: "Podman is installed and available"
+      tags: debug
+
+- name: Deploy Monitoring Stack Components
+  hosts: monitoring
+  become: false
+  gather_facts: true
+  tags:
+    - monitoring
+    - monitoring_stack
+  
+  pre_tasks:
+    - name: Create backup directory
+      ansible.builtin.file:
+        path: "{{ backup_directory }}"
+        state: directory
+        mode: '0755'
+      when: enable_backups | bool
+      tags: backup
+
+    - name: Backup existing configurations
+      block:
+        - name: Find existing config files
+          ansible.builtin.find:
+            paths:
+              - "{{ ansible_env.HOME }}/prometheus-config"
+              - "{{ ansible_env.HOME }}/alertmanager-config"
+              - "{{ ansible_env.HOME }}/grafana-provisioning"
+            file_type: file
+            recurse: true
+          register: config_files
+          failed_when: false
+
+        - name: Create backup archive using tar command
+          ansible.builtin.command:
+            cmd: >
+              tar -czf {{ backup_directory }}/monitoring-config-{{ deployment_timestamp }}.tar.gz
+              -C {{ ansible_env.HOME }}
+              {% for file in config_files.files %}
+              {{ file.path | regex_replace(ansible_env.HOME + '/', '') }}
+              {% endfor %}
+          when: config_files.matched > 0
+          changed_when: true
+      when: enable_backups | bool
+      tags: backup
+  
+  tasks:
+    - name: Deploy Prometheus
+      ansible.builtin.include_role:
+        name: prometheus
+      tags:
+        - prometheus
+
+    - name: Deploy Alertmanager
+      ansible.builtin.include_role:
+        name: alertmanager
+      tags:
+        - alertmanager
+
+    - name: Deploy Grafana
+      ansible.builtin.include_role:
+        name: grafana
+      tags:
+        - grafana
+
+  post_tasks:
+    - name: Verify all services are running
+      block:
+        - name: Check Prometheus service status
+          ansible.builtin.systemd:
+            name: prometheus
+            scope: user
+          register: prometheus_status
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_user_uid }}"
+
+        - name: Check Alertmanager service status
+          ansible.builtin.systemd:
+            name: alertmanager
+            scope: user
+          register: alertmanager_status
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_user_uid }}"
+
+        - name: Check Grafana service status
+          ansible.builtin.systemd:
+            name: grafana
+            scope: user
+          register: grafana_status
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_user_uid }}"
+
+        - name: Display service status
+          ansible.builtin.debug:
+            msg:
+              - "Prometheus: {{ prometheus_status.status.ActiveState }}"
+              - "Alertmanager: {{ alertmanager_status.status.ActiveState }}"
+              - "Grafana: {{ grafana_status.status.ActiveState }}"
+      tags:
+        - validation
+        - health_check
+
+    - name: Display access information
+      ansible.builtin.debug:
+        msg:
+          - "=== Monitoring Stack Deployed Successfully ==="
+          - "Prometheus: http://{{ monitoring_server_ip }}:{{ prometheus_port }}"
+          - "Alertmanager: http://{{ monitoring_server_ip }}:{{ alertmanager_port }}"
+          - "Grafana: http://{{ monitoring_server_ip }}:{{ grafana_port }}"
+          - "Username: {{ grafana_admin_user }}"
+      tags: always
+
+- name: Deploy Web Servers and Node Exporters
+  hosts: webservers
+  become: false
+  gather_facts: true
+  tags:
+    - webservers
+  
+  tasks:
+    - name: Deploy Nginx web server
+      ansible.builtin.include_role:
+        name: nginx
+      when: server_type == 'nginx'
+      tags:
+        - nginx
+
+    - name: Deploy Apache web server
+      ansible.builtin.include_role:
+        name: apache
+      when: server_type == 'apache'
+      tags:
+        - apache
+
+    - name: Deploy Node Exporter on web servers
+      ansible.builtin.include_role:
+        name: node_exporter
+      tags:
+        - node_exporter
+
+  post_tasks:
+    - name: Verify web server is accessible
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ nginx_port if server_type == 'nginx' else apache_port }}"
+        status_code: 200
+      register: webserver_check
+      until: webserver_check.status == 200
+      retries: "{{ health_check_retries }}"
+      delay: "{{ health_check_delay }}"
+      failed_when: false
+      when: not ansible_check_mode
+      tags:
+        - validation
+        - health_check
+
+- name: Deploy Node Exporter on Monitoring Server
+  hosts: monitoring
+  become: false
+  gather_facts: true
+  tags:
+    - node_exporter
+  
+  tasks:
+    - name: Deploy Node Exporter
+      ansible.builtin.include_role:
+        name: node_exporter
+
+- name: Post-deployment report
+  hosts: localhost
+  gather_facts: true
+  tags:
+    - always
+  
+  tasks:
+    - name: Generate deployment summary
+      ansible.builtin.debug:
+        msg:
+          - "================================================"
+          - "  DEPLOYMENT COMPLETED SUCCESSFULLY"
+          - "================================================"
+          - "Environment: {{ deployment_environment }}"
+          - "Deployed at: {{ deployment_timestamp }}"
+          - ""
+          - "Services deployed:"
+          - "  - Prometheus {{ prometheus_version }}"
+          - "  - Alertmanager {{ alertmanager_version }}"
+          - "  - Grafana {{ grafana_version }}"
+          - "  - Node Exporter {{ node_exporter_version }}"
+          - ""
+          - "Next steps:"
+          - "  1. Access Grafana at http://{{ monitoring_server_ip }}:{{ grafana_port }}"
+          - "  2. Login with username: {{ grafana_admin_user }}"
+          - "  3. Review dashboards and alerts"
+          - "================================================"

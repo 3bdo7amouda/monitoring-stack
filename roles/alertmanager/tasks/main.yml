@@ -1,0 +1,300 @@
+---
+- name: Pre-deployment checks for Alertmanager
+  block:
+    - name: Verify required variables are defined
+      ansible.builtin.assert:
+        that:
+          - alertmanager_version is defined
+          - alertmanager_port is defined
+          - alertmanager_data_dir is defined
+          - alertmanager_config_dir is defined
+        fail_msg: "Required Alertmanager variables are not defined"
+        success_msg: "All required Alertmanager variables are defined"
+      tags: validation
+
+    - name: Enable lingering for user
+      ansible.builtin.command:
+        cmd: loginctl enable-linger {{ alertmanager_user }}
+      become: true
+      changed_when: false
+      ignore_errors: true
+
+    - name: Ensure XDG_RUNTIME_DIR is set
+      ansible.builtin.set_fact:
+        xdg_runtime_dir: "/run/user/{{ ansible_user_uid }}"
+  tags:
+    - alertmanager
+    - setup
+
+- name: Create Alertmanager directory structure
+  block:
+    - name: Create Alertmanager directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - "{{ alertmanager_data_dir }}"
+        - "{{ alertmanager_config_dir }}"
+        - "{{ ansible_env.HOME }}/.config/systemd/user"
+
+    - name: Verify directories were created
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: dir_check
+      failed_when: 
+        - not ansible_check_mode
+        - not dir_check.stat.exists or not dir_check.stat.isdir
+      loop:
+        - "{{ alertmanager_data_dir }}"
+        - "{{ alertmanager_config_dir }}"
+  tags:
+    - alertmanager
+    - setup
+    - directories
+
+- name: Configure Alertmanager
+  block:
+    - name: Create Alertmanager configuration
+      ansible.builtin.template:
+        src: alertmanager.yml.j2
+        dest: "{{ alertmanager_config_dir }}/alertmanager.yml"
+        mode: '0644'
+        backup: true
+      notify: restart alertmanager
+
+    - name: Verify configuration file exists
+      ansible.builtin.stat:
+        path: "{{ alertmanager_config_dir }}/alertmanager.yml"
+      register: config_check
+      failed_when: 
+        - not ansible_check_mode
+        - not config_check.stat.exists
+  tags:
+    - alertmanager
+    - configuration
+
+- name: Prepare Alertmanager container environment
+  block:
+    - name: Fix permissions on Alertmanager data directory
+      ansible.builtin.command:
+        cmd: podman unshare chown -R 65534:65534 {{ alertmanager_data_dir }}
+      changed_when: false
+      failed_when: false
+
+    - name: Pull Alertmanager container image (remote hosts)
+      containers.podman.podman_image:
+        name: "{{ alertmanager_image }}"
+        state: present
+        force: false
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      register: image_pull
+      retries: 3
+      delay: 5
+      until: image_pull is succeeded
+      when: ansible_connection != 'local'
+
+    - name: Pull Alertmanager container image (local connection)
+      block:
+        - name: Pull image using podman_image module
+          containers.podman.podman_image:
+            name: "{{ alertmanager_image }}"
+            state: present
+            force: false
+          register: image_pull_result
+          failed_when: false
+
+        - name: Fallback to podman pull command if module fails
+          ansible.builtin.command:
+            cmd: podman pull {{ alertmanager_image }}
+          register: command_pull_result
+          when: image_pull_result is failed
+          changed_when: true
+
+        - name: Display image pull status
+          ansible.builtin.debug:
+            msg: "Alertmanager image {{ alertmanager_image }} is ready"
+      when: ansible_connection == 'local'
+
+    - name: Display pulled image information
+      ansible.builtin.debug:
+        msg: "Alertmanager image {{ alertmanager_image }} pulled successfully"
+      when: (image_pull is succeeded) or (ansible_connection == 'local' and local_image_pull is succeeded)
+  tags:
+    - alertmanager
+    - container
+
+- name: Deploy Alertmanager container
+  block:
+    - name: Check if Alertmanager container is already running
+      containers.podman.podman_container_info:
+        name: "{{ alertmanager_container_name }}"
+      register: alertmanager_container_info
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      failed_when: false
+
+    - name: Check if Alertmanager is accessible via HTTP (alternative verification)
+      ansible.builtin.uri:
+        url: "http://localhost:{{ alertmanager_port }}/-/ready"
+        status_code: 200
+        timeout: 3
+      register: alertmanager_http_check
+      failed_when: false
+
+    - name: Display container status
+      ansible.builtin.debug:
+        msg: "Alertmanager container status: {{ alertmanager_container_info.containers[0].State.Status if (alertmanager_container_info.containers is defined and alertmanager_container_info.containers | length > 0) else 'Not found in ansible-navigator context' }}"
+
+    - name: Display HTTP accessibility status
+      ansible.builtin.debug:
+        msg: "Alertmanager HTTP accessibility: {{ 'Available' if (alertmanager_http_check.status is defined and alertmanager_http_check.status == 200) else 'Not accessible' }}"
+
+    - name: Stop and remove existing Alertmanager container
+      containers.podman.podman_container:
+        name: "{{ alertmanager_container_name }}"
+        state: absent
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      ignore_errors: true
+      when: 
+        - alertmanager_container_info.containers is defined
+        - alertmanager_container_info.containers | length > 0
+        - alertmanager_container_info.containers[0].State.Status != 'running'
+        - not (alertmanager_http_check.status is defined and alertmanager_http_check.status == 200)
+
+    - name: Create Alertmanager systemd service
+      ansible.builtin.template:
+        src: alertmanager.service.j2
+        dest: "{{ ansible_env.HOME }}/.config/systemd/user/alertmanager.service"
+        mode: '0644'
+        backup: true
+      notify: restart alertmanager
+      when: ansible_connection != 'local'
+
+    - name: Reload systemd user daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+        scope: user
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      when: ansible_connection != 'local'
+
+    - name: Enable and start Alertmanager service
+      ansible.builtin.systemd:
+        name: alertmanager
+        enabled: true
+        state: started
+        scope: user
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+      register: alertmanager_service
+      when: ansible_connection != 'local'
+
+    - name: Start Alertmanager container for local connection
+      containers.podman.podman_container:
+        name: "{{ alertmanager_container_name }}"
+        image: "{{ alertmanager_image }}"
+        state: started
+        restart_policy: always
+        network: host
+        volumes:
+          - "{{ alertmanager_config_dir }}:/etc/alertmanager:ro"
+          - "{{ alertmanager_data_dir }}:/alertmanager"
+        user: "65534:65534"
+        command:
+          - "--config.file=/etc/alertmanager/alertmanager.yml"
+          - "--storage.path=/alertmanager"
+          - "--web.listen-address=0.0.0.0:{{ alertmanager_port }}"
+      register: container_start
+      when: 
+        - ansible_connection == 'local'
+        - not (alertmanager_http_check.status is defined and alertmanager_http_check.status == 200)
+        - not (alertmanager_container_info.containers is defined and alertmanager_container_info.containers | length > 0 and alertmanager_container_info.containers[0].State.Status == 'running')
+
+    - name: Container already running and accessible message
+      ansible.builtin.debug:
+        msg: "Alertmanager is already running and accessible via HTTP - skipping container recreation"
+      when: alertmanager_http_check.status is defined and alertmanager_http_check.status == 200
+
+    - name: Container found via podman but not HTTP accessible
+      ansible.builtin.debug:
+        msg: "Alertmanager container found via podman info but not HTTP accessible - may need restart"
+      when: 
+        - alertmanager_container_info.containers is defined
+        - alertmanager_container_info.containers | length > 0
+        - alertmanager_container_info.containers[0].State.Status == 'running'
+        - not (alertmanager_http_check.status is defined and alertmanager_http_check.status == 200)
+  rescue:
+    - name: Display error information
+      ansible.builtin.debug:
+        msg: 
+          - "Alertmanager container deployment encountered issues"
+          - "Container status: {{ 'Found' if (alertmanager_container_info.containers is defined and alertmanager_container_info.containers | length > 0) else 'Not found' }}"
+          - "HTTP status: {{ 'Accessible' if (alertmanager_http_check.status is defined and alertmanager_http_check.status == 200) else 'Not accessible' }}"
+          - "Check logs with: journalctl --user -u alertmanager"
+
+    - name: Fail only if Alertmanager is completely inaccessible
+      ansible.builtin.fail:
+        msg: "Alertmanager deployment failed - service is not accessible"
+      when: 
+        - not (alertmanager_http_check.status is defined and alertmanager_http_check.status == 200)
+        - not (alertmanager_container_info.containers is defined and alertmanager_container_info.containers | length > 0 and alertmanager_container_info.containers[0].State.Status == 'running')
+        - not ansible_check_mode
+
+    - name: Success despite container management issues
+      ansible.builtin.debug:
+        msg: "Alertmanager deployment considered successful - service is HTTP accessible despite container management limitations"
+      when: alertmanager_http_check.status is defined and alertmanager_http_check.status == 200
+  tags:
+    - alertmanager
+    - container
+    - service
+
+- name: Verify Alertmanager deployment
+  block:
+    - name: Wait for Alertmanager to be ready
+      ansible.builtin.uri:
+        url: "http://localhost:{{ alertmanager_port }}/-/ready"
+        status_code: 200
+        timeout: 5
+      register: result
+      until: result is succeeded and result.status == 200
+      retries: 30
+      delay: 2
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Check if Alertmanager is responding (skip in check mode)
+      ansible.builtin.fail:
+        msg: "Alertmanager is not responding after 30 retries"
+      when: 
+        - not ansible_check_mode
+        - result is failed or (result.status is defined and result.status != 200)
+
+    - name: Display Alertmanager status
+      ansible.builtin.debug:
+        msg:
+          - "Alertmanager deployment completed"
+          - "Version: {{ alertmanager_version }}"
+          - "Port: {{ alertmanager_port }}"
+          - "URL: http://{{ ansible_host | default('localhost') }}:{{ alertmanager_port }}"
+          - "Status: {{ 'Verified and healthy' if (not ansible_check_mode and result is succeeded) else 'Deployed (check mode)' }}"
+  rescue:
+    - name: Display troubleshooting information
+      ansible.builtin.debug:
+        msg:
+          - "Alertmanager health check failed"
+          - "Check service: systemctl --user status alertmanager"
+          - "Check logs: journalctl --user -u alertmanager -n 50"
+          - "Check if port {{ alertmanager_port }} is accessible"
+
+    - name: Fail the task only if not in check mode
+      ansible.builtin.fail:
+        msg: "Alertmanager is not responding properly"
+      when: not ansible_check_mode
+  tags:
+    - alertmanager
+    - validation
+    - health_check

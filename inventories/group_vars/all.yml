@@ -1,0 +1,87 @@
+---
+# ============================================
+# Global Configuration Variables
+# Red Hat Academy Best Practices Applied
+# ============================================
+
+# ===== Environment Settings =====
+deployment_environment: production
+deployment_timestamp: "{{ ansible_date_time.iso8601 }}"
+system_timezone: "UTC"
+
+# ===== Server Configuration =====
+monitoring_server_ip: "10.0.7.190"
+nginx_server_ip: "10.0.141.247"
+apache_server_ip: "10.0.131.208"
+
+# ===== Service Ports =====
+node_exporter_port: 9100
+prometheus_port: 9090
+alertmanager_port: 9093
+grafana_port: 3000
+nginx_port: 8080
+apache_port: 8081
+
+# ===== Container Versions (using variables for easy updates) =====
+node_exporter_version: "1.7.0"
+prometheus_version: "2.48.0"
+alertmanager_version: "0.26.0"
+grafana_version: "10.2.3"
+nginx_version: "1.25"
+apache_version: "2.4"
+
+# ===== Image Registry Configuration =====
+container_registry: "docker.io"
+container_pull_policy: "missing"
+
+# ===== Prometheus Configuration =====
+prometheus_retention_days: "15d"
+prometheus_scrape_interval: "15s"
+prometheus_evaluation_interval: "15s"
+prometheus_storage_retention_size: "10GB"
+
+# ===== Grafana Configuration =====
+# NOTE: Move sensitive data to vault in production!
+grafana_admin_user: "admin"
+grafana_admin_password: "{{ vault_grafana_admin_password | default('admin') }}"
+grafana_allow_signup: false
+grafana_analytics_enabled: false
+grafana_org_name: "Main Org"
+grafana_org_role: "Viewer"
+
+# ===== Email Configuration for Alertmanager =====
+# NOTE: Use Ansible Vault for sensitive credentials
+alert_email_to: "abdelrahman.hamouda29@gmail.com"
+alert_email_from: "alertmanager@monitoring.local"
+alert_email_smarthost: "smtp.gmail.com:587"
+alert_email_auth_username: "{{ vault_email_username | default('your-email@gmail.com') }}"
+alert_email_auth_password: "{{ vault_email_password | default('your-app-password') }}"
+alert_email_require_tls: true
+
+# ===== Alert Thresholds (Configurable per environment) =====
+alert_cpu_threshold: 80
+alert_memory_threshold: 80
+alert_disk_threshold: 80
+alert_node_down_duration: "1m"
+alert_repeat_interval: "4h"
+alert_group_wait: "10s"
+alert_group_interval: "10s"
+
+# ===== System Configuration =====
+ansible_user: "ec2-user"
+home_directory: "{{ ansible_env.HOME | default('/home/' + ansible_user) }}"
+
+# ===== Container Configuration =====
+container_network_mode: "host"
+container_restart_policy: "always"
+container_log_driver: "journald"
+
+# ===== Health Check Configuration =====
+health_check_retries: 30
+health_check_delay: 2
+health_check_timeout: 120
+
+# ===== Backup Configuration =====
+enable_backups: true
+backup_retention_days: 7
+backup_directory: "{{ home_directory }}/backups"
