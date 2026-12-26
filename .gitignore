@@ -1,0 +1,10 @@
+# Run logs and leftovers
+*.log
+*.pid
+playbooks/libpod/
+
+# Secrets
+*.pem
+*.key
+.vault_pass
+vault.yml

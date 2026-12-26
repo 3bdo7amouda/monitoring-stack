@@ -1,6 +1,6 @@
 # Automated Monitoring Stack with Prometheus, Grafana & Alertmanager
 
-A fully automated, production-ready monitoring solution using Prometheus, Alertmanager, Grafana, and Node Exporter. Deployed with Ansible on rootless Podman containers across multiple servers.
+An automated monitoring solution using Prometheus, Alertmanager, Grafana, and Node Exporter. Deployed with Ansible on rootless Podman containers across multiple servers.
 
 ## 📋 Table of Contents
 
@@ -107,7 +107,6 @@ Access the web interfaces to confirm everything is working.
 - **Email Alerts** - Automated alerting via Alertmanager
 - **Multi-Server Monitoring** - Monitor multiple hosts from a central location
 - **Customizable Thresholds** - All alert values configurable
-- **Production Ready** - Security best practices implemented
 
 ## 📦 Prerequisites
 
@@ -149,23 +148,18 @@ webservers:
 
 ### 3. Configure Variables
 
-Edit `group_vars/all.yml` with your settings (see [Configuration](#-configuration))
+Edit `inventories/group_vars/all.yml` with your settings (see [Configuration](#-configuration))
 
-### 4. Run Preparation Script
+### 4. Install Collections and Check Connectivity
 
 ```bash
-chmod +x prepare.sh
-./prepare.sh
+ansible-galaxy collection install -r collections/requirements.yml
+ansible all -m ping
 ```
-
-This will:
-- Install required Ansible collections
-- Pre-pull all container images
-- Verify connectivity to all hosts
 
 ## ⚙️ Configuration
 
-All configuration is centralized in `group_vars/all.yml`:
+All configuration is centralized in `inventories/group_vars/all.yml`:
 
 ### Server Configuration
 ```yaml
@@ -264,15 +258,15 @@ Pre-configured alerts with email notifications:
 | **HighLoadAverage** | Load > 80% of cores | 10 minutes |
 | **PrometheusDown** | Prometheus unreachable | 1 minute |
 | **AlertmanagerDown** | Alertmanager unreachable | 1 minute |
-| **WebServerDown** | Web server unreachable | 1 minute |
+| **WebServerDown** | Web server unreachable | 2 minutes |
 
-All thresholds are customizable in `group_vars/all.yml`.
+All thresholds are customizable in `inventories/group_vars/all.yml`.
 
 ## 🔧 Customization
 
 ### Change Alert Thresholds
 
-Edit `group_vars/all.yml`:
+Edit `inventories/group_vars/all.yml`:
 ```yaml
 alert_cpu_threshold: 90        # Change from 80 to 90
 alert_memory_threshold: 85     # Change from 80 to 85
@@ -287,21 +281,20 @@ ansible-playbook playbooks/deploy-monitoring-stack.yml
 
 ### Change Container Versions
 
-Edit `group_vars/all.yml`:
+Edit `inventories/group_vars/all.yml`:
 ```yaml
 prometheus_version: "2.49.0"  # Update to newer version
 grafana_version: "10.3.0"     # Update to newer version
 ```
 
-Pull new images and redeploy:
+Redeploy:
 ```bash
-./prepare.sh
 ansible-playbook playbooks/deploy-monitoring-stack.yml
 ```
 
 ### Change Data Retention
 
-Edit `group_vars/all.yml`:
+Edit `inventories/group_vars/all.yml`:
 ```yaml
 prometheus_retention_days: "30d"  # Change from 15d to 30d
 ```
@@ -313,7 +306,7 @@ ansible-playbook playbooks/deploy-monitoring-stack.yml --tags prometheus
 
 ### Change Scrape Intervals
 
-Edit `group_vars/all.yml`:
+Edit `inventories/group_vars/all.yml`:
 ```yaml
 prometheus_scrape_interval: "30s"     # Change from 15s
 prometheus_evaluation_interval: "30s" # Change from 15s
@@ -326,7 +319,7 @@ ansible-playbook playbooks/deploy-monitoring-stack.yml --tags prometheus
 
 ### Use Different SMTP Provider
 
-For providers other than Gmail, update in `group_vars/all.yml`:
+For providers other than Gmail, update in `inventories/group_vars/all.yml`:
 ```yaml
 alert_email_smarthost: "smtp.yourprovider.com:587"
 alert_email_auth_username: "your-username"
@@ -408,7 +401,7 @@ podman inspect prometheus
 - Verify Prometheus is reachable: `curl http://localhost:9090/-/healthy`
 
 **Variable not found errors:**
-- Ensure all variables are defined in `group_vars/all.yml`
+- Ensure all variables are defined in `inventories/group_vars/all.yml`
 - Variables are inherited by all roles
 - Check syntax: `ansible-playbook --syntax-check playbooks/deploy-monitoring-stack.yml`
 
@@ -416,9 +409,8 @@ podman inspect prometheus
 
 ### Update Container Images
 
-Pull latest images and redeploy:
+Raise the versions in `inventories/group_vars/all.yml`, then redeploy:
 ```bash
-./prepare.sh
 ansible-playbook playbooks/deploy-monitoring-stack.yml
 ```
 
@@ -465,15 +457,13 @@ systemctl --user start prometheus
 
 ```
 monitoring-stack/
-├── prepare.sh                     # Environment preparation script
 ├── ansible.cfg                    # Ansible configuration
 ├── README.md                      # This file
 │
-├── group_vars/
-│   └── all.yml                    # Global variables (CUSTOMIZE THIS)
-│
 ├── inventories/
-│   └── hosts.yml                  # Server inventory
+│   ├── hosts.yml                  # Server inventory
+│   └── group_vars/
+│       └── all.yml                # Global variables (CUSTOMIZE THIS)
 │
 ├── playbooks/
 │   ├── deploy-node-exporter.yml   # Node Exporter deployment
@@ -513,12 +503,12 @@ monitoring-stack/
 1. Check the [Troubleshooting](#-troubleshooting) section
 2. Review service logs using `journalctl`
 3. Check service status with `systemctl --user status <service>`
-4. Verify configuration in `group_vars/all.yml`
+4. Verify configuration in `inventories/group_vars/all.yml`
 5. Check Ansible playbook syntax before deploying
 
 ## 📄 License
 
-This project is provided as-is for educational and production use.
+This project is provided as-is for educational use.
 
 ## 🙏 Acknowledgments
 
